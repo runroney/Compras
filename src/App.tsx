@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { configured } from './remote'
 import {
-  activeList, addItem, applyImport, budgetAlert, categoriesSorted, createHousehold, displayName, findProduct, itemsOf, joinHousehold, lastOfficialAt, lineEst, live, moveCategory,
-  newList, officialOf, planImport, signIn, signOut, signUp, softDelete, syncNow, toggleItem, totals, upsert, uid, useApp,
-  type ImportLine, type ImportResult,
+  activeList, addItem, applyDePara, applyImport, budgetAlert, categoriesSorted, createHousehold, displayName, findProduct, itemsOf, joinHousehold, lastOfficialAt, lineEst, live, moveCategory,
+  newList, officialOf, planDePara, planImport, signIn, signOut, signUp, softDelete, syncNow, toggleItem, totals, upsert, uid, useApp,
+  type DeParaLine, type ImportLine, type ImportResult,
 } from './store'
-import { exportWorkbook, readWorkbook } from './io'
+import { exportWorkbook, readDePara, readWorkbook } from './io'
 import seed from './seed.json'
 import { importRows } from './store'
 import type { ListItem, Product } from './types'
@@ -79,7 +79,7 @@ function SyncChip() {
 }
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  return <div className="sheetbg" onClick={onClose}><div className="sheet" onClick={e => e.stopPropagation()} role="dialog" aria-label={title}>
+  return <div className="sheetbg tabsheet" onClick={onClose}><div className="sheet" onClick={e => e.stopPropagation()} role="dialog" aria-label={title}>
     <h2>{title}<button className="x" onClick={onClose} aria-label="Fechar">×</button></h2>{children}</div></div>
 }
 function Toast({ msg }: { msg: string }) { return msg ? <div className="toast">{msg}</div> : null }
@@ -95,7 +95,7 @@ function Shell() {
     {tab === 'resumo' && <SummaryScreen openSettings={() => setSettings(true)} />}
     <nav className="nav">
       {([['lista', '🛒', 'Lista'], ['produtos', '📦', 'Produtos'], ['historico', '🕘', 'Histórico'], ['resumo', '📊', 'Resumo']] as const).map(([k, i, l]) =>
-        <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><span>{i}</span>{l}</button>)}
+        <button key={k} className={tab === k ? 'on' : ''} onClick={() => { setSettings(false); setTab(k) }}><span>{i}</span>{l}</button>)}
     </nav>
     {settings && <SettingsSheet onClose={() => setSettings(false)} />}
   </div>
@@ -399,6 +399,13 @@ function SettingsSheet({ onClose }: { onClose: () => void }) {
     setMsg(`Importação concluída: ${r.lidos} linhas lidas, ${r.ignorados} desmarcadas, ${r.novos} produtos novos, ${r.oficiais} preços oficiais atualizados${r.soHistorico ? `, ${r.soHistorico} só no histórico (mais antigos que o oficial atual)` : ''}${r.jaRegistrados ? `, ${r.jaRegistrados} já registrados` : ''}, ${r.estimativas} estimativas alteradas, ${r.naLista} itens novos na lista.`)
   }
   const [cupom, setCupom] = useState(false)
+  const [dp, setDp] = useState<DeParaLine[] | null>(null)
+  const onDePara = async (f?: File | null) => {
+    if (!f) return
+    try { const l = planDePara(await readDePara(f)); if (!l.length) setMsg('Não encontrei linhas de de/para nesse arquivo.'); else { setMsg(''); setDp(l) } }
+    catch (e: any) { setMsg('Não consegui ler o arquivo: ' + e.message) }
+  }
+  if (dp) return <DeParaSheet lines={dp} onCancel={() => setDp(null)} onDone={m => { setDp(null); setMsg(m) }} />
   if (cupom) return <Suspense fallback={<div className="empty">Carregando…</div>}><CupomFlow onClose={() => setCupom(false)} onDone={m => { setCupom(false); setMsg(m) }} /></Suspense>
   if (imp) return <ImportSheet lines={imp} onCancel={() => setImp(null)} onDone={done} />
   return <Sheet title="Ajustes" onClose={onClose}>
@@ -416,6 +423,7 @@ function SettingsSheet({ onClose }: { onClose: () => void }) {
     <label className="btn sec" style={{ cursor: 'pointer' }}>Importar planilha (.xlsx)<input type="file" accept=".xlsx,.xls" hidden onChange={e => { void onFile(e.target.files?.[0]); e.target.value = '' }} /></label>
     <button className="btn sec" onClick={() => void exportWorkbook()}>Exportar tudo para Excel</button>
     <label className="lbl" style={{ marginTop: 18 }}>Cupom fiscal</label>
+    <label className="btn sec" style={{ cursor: 'pointer' }}>Importar de/para do cupom (.xlsx)<input type="file" accept=".xlsx,.xls" hidden data-testid="file-depara" onChange={e => { void onDePara(e.target.files?.[0]); e.target.value = '' }} /></label>
     <button className="btn sec" data-testid="open-cupom" onClick={() => setCupom(true)}>Atualizar preços por cupom (vídeo ou fotos)</button>
     {msg && <div className="meta" style={{ marginTop: 10 }} data-testid="importmsg">{msg}</div>}
     <button className="btn danger" onClick={async () => { if (Object.keys(s.dirty).length && !confirm('Há alterações ainda não sincronizadas neste aparelho. Sair mesmo assim?')) return; await signOut() }}>Sair da conta</button>
@@ -423,6 +431,27 @@ function SettingsSheet({ onClose }: { onClose: () => void }) {
 }
 
 // ---------------- IMPORTAR EXCEL (conferência) ----------------
+function DeParaSheet({ lines, onCancel, onDone }: { lines: DeParaLine[]; onCancel: () => void; onDone: (m: string) => void }) {
+  useApp()
+  const [off, setOff] = useState<Set<number>>(new Set())
+  const usable = (l: DeParaLine) => l.status === 'existe' || l.status === 'criar'
+  const keep = new Set(lines.filter(l => usable(l) && !off.has(l.key)).map(l => l.key))
+  const flip = (l: DeParaLine) => { if (!usable(l)) return; const b = new Set(off); b.has(l.key) ? b.delete(l.key) : b.add(l.key); setOff(b) }
+  const t = (l: DeParaLine) => l.status === 'criar' ? `criar: ${l.full}` : l.status === 'existe' ? l.full : l.status === 'ja' ? 'já cadastrado' : 'não achei no cadastro'
+  const n = (st: DeParaLine['status']) => lines.filter(l => l.status === st).length
+  return <Sheet title="Conferir de/para do cupom" onClose={onCancel}>
+    <div className="meta" style={{ marginBottom: 8 }}>Cada texto do cupom passa a apontar para o produto indicado. Produtos novos são criados sem preço. Nada é gravado até você confirmar.</div>
+    <div className="line"><span>Associar a produto existente</span><b>{n('existe')}</b></div>
+    <div className="line"><span>Criar produto novo</span><b>{n('criar')}</b></div>
+    <div className="line"><span>Já estavam certos</span><b>{n('ja')}</b></div>
+    <div className="line"><span>Não achei no cadastro</span><b data-testid="dp-nao">{n('nao')}</b></div>
+    {lines.map(l => <div key={l.key} className="line" onClick={() => flip(l)} style={{ cursor: usable(l) ? 'pointer' : 'default', opacity: keep.has(l.key) ? 1 : .5 }} data-testid="dp-line">
+      <span>{usable(l) && <input type="checkbox" readOnly checked={keep.has(l.key)} style={{ marginRight: 8 }} />}{l.row.text}</span>
+      <b style={{ fontSize: 13, textAlign: 'right', color: l.status === 'nao' ? 'var(--warn)' : undefined }}>{t(l)}</b></div>)}
+    <button className="btn" data-testid="dp-confirm" disabled={!keep.size} onClick={() => { const r = applyDePara(lines, keep); onDone(`De/para importado: ${r.apelidos} textos associados, ${r.criados} produtos novos criados.`) }}>Confirmar e importar {keep.size}</button>
+    <button className="btn sec" data-testid="dp-cancel" onClick={onCancel}>Cancelar (nada é gravado)</button>
+  </Sheet>
+}
 function ImportSheet({ lines, onCancel, onDone }: { lines: ImportLine[]; onCancel: () => void; onDone: (r: ImportResult) => void }) {
   useApp()
   const [mode, setMode] = useState<'estimate' | 'official'>('estimate')

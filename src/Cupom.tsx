@@ -6,7 +6,7 @@ import { mergeFrames, parseDesc, parseFrame, sizesOf, suggest, type CupomFrame }
 import { readFrame, stopWorker } from './ocr'
 import { brl, clean, fmtQty, num } from './util'
 
-const MAX_FRAMES = 24
+const MAX_FRAMES = 36
 const MAX_PHOTOS = 30
 
 type Grab = { blob: Blob; sharp: number }
@@ -136,7 +136,7 @@ export default function CupomFlow({ onClose, onDone }: { onClose: () => void; on
     try {
       await new Promise<void>((ok, bad) => { v.onloadeddata = () => ok(); v.onerror = () => bad(new Error('Não consegui abrir esse vídeo.')); setTimeout(() => bad(new Error('Não consegui abrir esse vídeo.')), 20000) })
       const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0
-      const n = dur ? Math.min(60, Math.max(1, Math.floor(dur / 0.6))) : 1
+      const n = dur ? Math.min(80, Math.max(1, Math.floor(dur / 0.45))) : 1
       for (let k = 0; k < n; k++) {
         if (cancelled.current) return
         if (dur) {

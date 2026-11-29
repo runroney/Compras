@@ -155,7 +155,8 @@ export function mergeFrames(frames: CupomFrame[]): { items: Merged[]; total: num
 
 // ---------- sugerir produto do catálogo ----------
 export interface CatalogProduct { id: string; name: string; brand?: string | null; presentation?: string | null; aliases?: string | null }
-export interface Suggestion { id: string; score: number; sizeMismatch: boolean }
+export interface Suggestion { id: string; score: number; sizeMismatch: boolean; full?: boolean }
+const ALIAS_MIN = 0.8
 const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'para', 'por', 'tipo', 'cx', 'pct', 'un', 'und', 'uni', 'unid', 'unidade', 'pacote', 'caixa', 'kg', 'g', 'ml', 'l'])
 const toks = (s: string) => flat(s).split(' ').filter(t => t.length >= 2 && !/^\d+$/.test(t) && !STOP.has(t) && !/^t\d$/.test(t) && !/^\d+(kg|g|gr|ml|l|lt|un|und)$/.test(t))
 const isSubseq = (t: string, q: string) => { let i = 0; for (const c of q) if (c === t[i]) i++; return i === t.length }
@@ -168,24 +169,40 @@ function tokScore(t: string, q: string) {
   return 0
 }
 export function suggest(desc: string, catalog: CatalogProduct[], max = 5): { list: Suggestion[]; auto: boolean } {
-  // de/para já confirmado antes: o mesmo texto do cupom aponta direto para o produto
-  const key = aliasKey(desc)
-  if (key) { const hit = catalog.find(p => aliasList(p.aliases).includes(key)); if (hit) return { list: [{ id: hit.id, score: 1, sizeMismatch: false }], auto: true } }
-  const ct = toks(expandAbbr(desc)); const cs = sizesOf(desc)
-  const out: Suggestion[] = []
-  for (const p of catalog) {
-    const full = [p.name, p.brand, p.presentation].filter(Boolean).join(' ')
-    const pt = toks(full); if (!pt.length || !ct.length) continue
+  const cs = sizesOf(desc)
+  const ct = toks(expandAbbr(desc))
+  const rate = (text: string) => {
+    const pt = toks(text); if (!pt.length || !ct.length) return null
     const cCover = ct.reduce((s, t) => s + Math.max(...pt.map(q => tokScore(t, q))), 0) / ct.length
     const pCover = pt.reduce((s, q) => s + Math.max(...ct.map(t => tokScore(t, q))), 0) / pt.length
-    let score = 0.4 * cCover + 0.6 * pCover
-    const ps = sizesOf(full); let mismatch = false
-    if (cs.length && ps.length) { if (cs.some(x => ps.includes(x))) score += 0.12; else { score -= 0.4; mismatch = true } }
-    if (score > 0.3) out.push({ id: p.id, score, sizeMismatch: mismatch })
+    return { cCover, pCover, base: 0.4 * cCover + 0.6 * pCover }
+  }
+  const key = aliasKey(desc)
+  const out: (Suggestion & { alias?: boolean })[] = []
+  for (const p of catalog) {
+    const full = [p.name, p.brand, p.presentation].filter(Boolean).join(' ')
+    let score = 0, mismatch = false, isFull = false, alias = false
+    const r = rate(full)
+    if (r) {
+      score = r.base
+      const ps = sizesOf(full)
+      if (cs.length && ps.length) { if (cs.some(x => ps.includes(x))) score += 0.12; else { score -= 0.4; mismatch = true } }
+      isFull = r.cCover >= 0.99 && r.pCover >= 0.99
+    }
+    // de/para já confirmado antes: o mesmo texto do cupom (mesmo com erro de leitura) aponta para o produto
+    for (const a of aliasList(p.aliases)) {
+      const sim = a === key ? 1 : strSim(key, a)
+      const ra = rate(a)
+      const sc = Math.max(sim >= ALIAS_MIN ? 0.5 + sim / 2 : 0, ra ? ra.base : 0)
+      if (sc >= 0.75 && sc > score) { score = sc; alias = true; mismatch = false; isFull = false }
+    }
+    if (score > 0.3) out.push({ id: p.id, score, sizeMismatch: mismatch, full: isFull, alias })
   }
   out.sort((a, b) => b.score - a.score)
   const list = out.slice(0, max)
-  const auto = list.length > 0 && list[0].score >= 0.62 && !list[0].sizeMismatch && (list.length < 2 || list[0].score - list[1].score >= 0.06)
+  // sozinho só quando o texto bate por inteiro com o produto ou com um de/para já confirmado; o resto vira sugestão
+  const t0 = list[0]
+  const auto = !!t0 && (t0.alias ? true : !!t0.full && !t0.sizeMismatch) && (list.length < 2 || t0.score - list[1].score >= 0.06)
   return { list, auto }
 }
 

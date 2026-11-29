@@ -5,7 +5,7 @@ import { TABLES } from './types'
 import type { AnyRow, Household, RowOf, Session, Table } from './types'
 import { now, uid, norm, clean, brl } from './util'
 import type { Product } from './types'
-import { aliasAdd } from './cupom'
+import { aliasAdd, aliasKey, aliasList } from './cupom'
 
 type Tables = { [T in Table]: Record<string, RowOf<T>> }
 export interface State {
@@ -333,6 +333,42 @@ export function confirmCupom(rows: CupomPick[], date: string) {
     ids.push({ productId: id, unit: r.unit })
   }
   return { ...applyCupom(ids, date), criados }
+}
+
+// ---------- de/para do cupom (carga por Excel) ----------
+export interface DeParaRow { text: string; product: string; isNew: boolean; name: string; brand: string; presentation: string; category: string }
+export interface DeParaLine { key: number; row: DeParaRow; status: 'existe' | 'criar' | 'ja' | 'nao'; product: Product | null; full: string }
+/** Monta a conferência sem gravar nada. */
+export function planDePara(rows: DeParaRow[]): DeParaLine[] {
+  const seen = new Set<string>(); const out: DeParaLine[] = []
+  rows.forEach(r => {
+    const k = aliasKey(r.text); if (!k || seen.has(k)) return; seen.add(k)
+    if (r.isNew) {
+      const full = displayName({ name: r.name, brand: r.brand, presentation: r.presentation })
+      if (!clean(r.name)) { out.push({ key: out.length, row: r, status: 'nao', product: null, full }); return }
+      const ex = findProduct(full) ?? null
+      out.push({ key: out.length, row: r, status: ex ? (aliasList(ex.aliases).includes(k) ? 'ja' : 'existe') : 'criar', product: ex, full })
+    } else {
+      const ex = r.product ? findProduct(r.product) ?? null : null
+      out.push({ key: out.length, row: r, status: !ex ? 'nao' : aliasList(ex.aliases).includes(k) ? 'ja' : 'existe', product: ex, full: ex ? displayName(ex) : r.product })
+    }
+  })
+  return out
+}
+export function applyDePara(lines: DeParaLine[], keep: Set<number>) {
+  const rep = { criados: 0, apelidos: 0, ignorados: 0 }
+  const cats = categoriesSorted(); const fallback = cats.find(c => norm(c.name) === 'outros')?.name ?? cats[0]?.name ?? 'Outros'
+  for (const l of lines) {
+    if (!keep.has(l.key) || l.status === 'nao' || l.status === 'ja') { rep.ignorados++; continue }
+    let p = l.product
+    if (!p) {
+      const cat = cats.find(c => norm(c.name) === norm(l.row.category))?.name ?? fallback
+      p = upsert('products', { id: uid(), name: clean(l.row.name), category: cat, unit: 'un', price: null, brand: clean(l.row.brand) || undefined, presentation: clean(l.row.presentation) || undefined }); rep.criados++
+    }
+    const cur = state.tables.products[p.id]
+    upsert('products', { ...cur, aliases: aliasAdd(cur.aliases, l.row.text) }); rep.apelidos++
+  }
+  return rep
 }
 
 // ---------- importação de Excel revisada ----------
